@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "AGENTS 指令文件",
+    "description": "在左侧栏管理全局与项目级 AGENTS.md / CLAUDE.md 指令文件：显示每个文件的实际大小与链路预算（默认 64 KiB），支持查看、预览、编辑、新建与备份停用。"
+  }
+}

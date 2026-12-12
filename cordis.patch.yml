@@ -1,0 +1,28 @@
+# @JSH-BITSAE/dsh-agents-instructions bundle patch.
+#
+# Inserts ONE host-plane row that owns the two authenticated same-origin routes
+# the browser half calls (inventory + one file op endpoint). The browser half
+# contributes nothing to the loader tree; it ships as the package's `client`
+# export and is mounted by the web client module loader.
+#
+# Discovery mirrors @deepseek-ai/dsh-agent-instructions exactly:
+#   * user-global candidates: <DSH_HOME>/AGENTS.md and <DSH_AGENTS_HOME>/AGENTS.md
+#     (one candidate group; identical content renders once, harness home first)
+#   * project candidates, for every directory from the project root down to the
+#     workspace directory: AGENTS.md, CLAUDE.md, then the AGENTS.local.md /
+#     CLAUDE.local.md overlays
+# The row READS the live `maxBytes` / `maxSourceBytes` / candidate lists from the
+# installed `agent-instructions` loader entry, so the byte gauges show the budget
+# DSH actually enforces (64 KiB per chain by default).
+#
+# This plugin never deletes an instruction file: "disable" renames it to
+# `<name>.bak-<timestamp>` in place, which stops it from loading and stays
+# recoverable from the same panel afterwards.
+#
+# Disable: switch this bundle off in Plugins, or add `- id: agents-instructions
+# disabled: true` to the profile's cordis.patch.yml.
+- insert:
+    - id: agents-instructions
+      name: '@JSH-BITSAE/dsh-agents-instructions'
+      config:
+        rev: 3

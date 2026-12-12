@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "AGENTS instruction files",
+    "description": "Manage global and project-level AGENTS.md / CLAUDE.md instruction files from the sidebar: per-file size against the chain byte budget (64 KiB by default), with view, preview, edit, create and back-up-and-disable."
+  }
+}

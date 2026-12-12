@@ -1,0 +1,10 @@
+# 测试用的 react / react-dom（仅为 SSR 渲染自检）
+tests/runtime/node_modules/
+# Node / 构建缓存
+node_modules/
+__pycache__/
+*.log
+*.tmp
+# 编辑器与系统
+.DS_Store
+Thumbs.db
