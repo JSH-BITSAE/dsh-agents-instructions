@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: '@local/dsh-agents-instructions',
+  id: '@JSH-BITSAE/dsh-agents-instructions',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -20,7 +20,7 @@ window.__ModuleLoader__.load({
      * system keys factories by the boot-graph row id, and a mismatch makes this
      * bundle "load without registering" (the plugin then has no fiber at all).
      */
-    const ID = '@local/dsh-agents-instructions'
+    const ID = '@JSH-BITSAE/dsh-agents-instructions'
     /** Locale namespace owned by this plugin. */
     const NS = 'agentsInstructions'
     /** Sidebar seat id and the `main` slot key it opens. They must be identical. */

@@ -19,7 +19,7 @@
  * two user-global roots and the project chains of registered workspaces. Nothing
  * is ever deleted — "disable" renames the file beside itself.
  *
- * @module @local/dsh-agents-instructions
+ * @module @JSH-BITSAE/dsh-agents-instructions
  */
 
 import { createHash } from 'node:crypto'

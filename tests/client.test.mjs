@@ -1,5 +1,5 @@
 /**
- * Client render smoke tests for @local/dsh-agents-instructions.
+ * Client render smoke tests for @JSH-BITSAE/dsh-agents-instructions.
  *
  * The browser half is a module-loader bundle, so the test reproduces the loader
  * contract: capture `window.__ModuleLoader__.load`, inject `react`, and render the

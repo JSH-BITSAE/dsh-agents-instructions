@@ -1,5 +1,5 @@
 /**
- * Host smoke tests for @local/dsh-agents-instructions.
+ * Host smoke tests for @JSH-BITSAE/dsh-agents-instructions.
  *
  * Run with `node --test tests/` from the package root. Every test builds its own
  * temporary DSH home and workspace tree, so nothing on the machine is touched.
