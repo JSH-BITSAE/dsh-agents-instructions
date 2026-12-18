@@ -73,7 +73,7 @@ DSH 的指令加载由 `@deepseek-ai/dsh-agent-instructions` 负责，两个上�
 
 ## 安装
 
-要求：DSH 0.2.2-rc.5（Web profile）。
+要求：DSH 0.3.0 或更新（Web profile）。。
 
 **在 DSH Web 里装**：**Plugins** → 安装插件，填入 `github:JSH-BITSAE/dsh-agents-instructions`，安装后启用本 bundle，再刷新页面（Ctrl+Shift+R）。
 
