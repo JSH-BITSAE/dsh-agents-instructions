@@ -209,6 +209,85 @@ test('the editor renders the raw text, byte budget and a disabled save when clea
   assert.doesNotMatch(dirty, /disabled=""/)
 })
 
+test('the editor offers save and save-with-commit as two separate buttons', () => {
+  const entry = INVENTORY.globals[0]
+  const base = {
+    editor: {
+      entry,
+      phase: 'ready',
+      content: '# 约定\n',
+      original: '# 约定\n',
+      baseHash: 'abc',
+      exists: true,
+      mode: 'preview',
+      error: '',
+      conflict: false,
+      isNew: false,
+    },
+    t,
+    limits: INVENTORY.limits,
+    busy: false,
+    busyKind: null,
+    onChange: () => {},
+    onSave: () => {},
+    onSaveCommit: () => {},
+    onBack: () => {},
+    onArchive: () => {},
+    onReload: () => {},
+    onOverwrite: () => {},
+    onMode: () => {},
+  }
+  const saveButton = markup => /<button[^>]*data-dsi-action="save"[^>]*>([^<]*)<\/button>/.exec(markup)
+  const commitButton = markup => /<button[^>]*data-dsi-action="save-commit"[^>]*>([^<]*)<\/button>/.exec(markup)
+
+  // Clean, existing file: plain save is disabled, save-and-commit stays available
+  // (it can commit changes made outside the editor, or retry a failed commit).
+  const clean = renderToStaticMarkup(h(EditorView, base))
+  const cleanSave = saveButton(clean)
+  const cleanCommit = commitButton(clean)
+  assert.ok(cleanSave && cleanSave[1] === '保存')
+  assert.ok(cleanCommit && cleanCommit[1] === '保存并提交')
+  assert.match(cleanSave[0], /disabled=""/)
+  assert.doesNotMatch(cleanSave[0], /ai-btn-primary/)
+  assert.doesNotMatch(cleanCommit[0], /disabled=""/)
+  assert.match(cleanCommit[0], /ai-btn ai-btn-primary/)
+  assert.ok(clean.indexOf('data-dsi-action="save"') < clean.indexOf('data-dsi-action="save-commit"'))
+  assert.equal((clean.match(/disabled=""/g) ?? []).length, 1)
+
+  // Dirty file: both actions are enabled.
+  const dirty = renderToStaticMarkup(h(EditorView, {
+    ...base,
+    editor: { ...base.editor, content: '# 约定\n\n- 新增一条\n' },
+  }))
+  assert.doesNotMatch(saveButton(dirty)[0], /disabled=""/)
+  assert.doesNotMatch(commitButton(dirty)[0], /disabled=""/)
+
+  // New file with the template: both enabled; an emptied new file cannot be saved
+  // nor committed yet.
+  const fresh = {
+    ...base,
+    editor: { ...base.editor, exists: false, isNew: true, original: '', content: '# 项目指令\n' },
+  }
+  assert.doesNotMatch(saveButton(renderToStaticMarkup(h(EditorView, fresh)))[0], /disabled=""/)
+  assert.doesNotMatch(commitButton(renderToStaticMarkup(h(EditorView, fresh)))[0], /disabled=""/)
+  const emptyFresh = { ...fresh, editor: { ...fresh.editor, content: '' } }
+  assert.match(saveButton(renderToStaticMarkup(h(EditorView, emptyFresh)))[0], /disabled=""/)
+  assert.match(commitButton(renderToStaticMarkup(h(EditorView, emptyFresh)))[0], /disabled=""/)
+
+  // Busy states: the action in progress shows its own label and both are disabled.
+  const saving = renderToStaticMarkup(h(EditorView, { ...base, busy: true, busyKind: 'save' }))
+  assert.equal(saveButton(saving)[1], '保存中…')
+  assert.equal(commitButton(saving)[1], '保存并提交')
+  assert.match(saveButton(saving)[0], /disabled=""/)
+  assert.match(commitButton(saving)[0], /disabled=""/)
+
+  const committing = renderToStaticMarkup(h(EditorView, { ...base, busy: true, busyKind: 'commit' }))
+  assert.equal(saveButton(committing)[1], '保存')
+  assert.equal(commitButton(committing)[1], '保存并提交中…')
+  assert.match(saveButton(committing)[0], /disabled=""/)
+  assert.match(commitButton(committing)[0], /disabled=""/)
+})
+
 test('the conflict banner offers reload and an explicit overwrite', () => {
   const markup = renderToStaticMarkup(h(EditorView, {
     editor: {

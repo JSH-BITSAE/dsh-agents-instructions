@@ -4,7 +4,7 @@
 
 DSH Web 左侧栏插件（入口名称「AGENTS指令文件」）：集中管理 **智能体指令文件**（AGENTS.md / CLAUDE.md 及其 `.local` 覆盖层）。
 列出 DSH 当前会话真正会加载的那条“指令链”，显示每个文件的实际字节数与所在链的渲染预算
-（默认 `64 KiB`），支持查看、预览、编辑、新建，以及「备份并停用」。
+（默认 `64 KiB`），支持查看、预览、编辑、新建、「保存并提交」到 Git，以及「备份并停用」。
 
 > 界面口径：`12.1 KB / 64 KB` = 这个文件的 UTF-8 字节数 / 它所在链的渲染预算。
 > 全局链、项目链各自独立计预算（与 `@deepseek-ai/dsh-agent-instructions` 的
@@ -56,24 +56,38 @@ DSH 的指令加载由 `@deepseek-ai/dsh-agent-instructions` 负责，两个上�
 | 点文件行 | 打开编辑器，默认「预览」；切到「编辑」可改，实时显示字节 / 字符 / 行数 |
 | 项目选择 | 面板「项目」区块标题旁的下列框切换工作区；默认跟随正在运行的会话 |
 | 保存 | 版本校验后原子写入；成功后提示「下一轮会话生效」，列表自动刷新 |
+| 保存并提交 | 先执行「保存」（有未保存修改时），再把这个文件提交到它所在的 Git 仓库；成功提示 `已保存并提交 <短哈希>` |
 | `Ctrl/Cmd + S` | 保存（编辑器内） |
 | 创建 | 未创建的行点「+ 创建」：先给一份最小模板，保存时才落盘（新建时直接进编辑态） |
 | 备份并停用 | 文件改名为 `<name>.bak-<YYYYMMDD-HHmmss>`，DSH 不再加载它；需要恢复时把文件改回原名 |
 
 **本插件没有“彻底删除”**：停用只改名，不删除内容。
 
+### 保存并提交（Git）
+
+「保存并提交」只提交当前编辑的这一个指令文件，行为固定、不提供选项：
+
+- **仓库定位**：从文件所在目录向上找 Git 仓库（`git rev-parse --show-toplevel`）。文件不在任何仓库里时不会自动 `git init`，提示「提交失败：该文件不在 Git 仓库中」，文件保持已保存。
+- **提交范围**：`git add -- <该文件>` 后仅提交该路径；仓库里其它已暂存或未暂存的改动不受影响。不 push，不改 Git 配置，不绕过 hooks（超时 60 秒）。
+- **提交信息**：自动生成——文件已在版本控制中为 `docs: 更新 <仓库内相对路径>`，新文件为 `docs: 新增 <仓库内相对路径>`。
+- **没有改动**：该文件相对 HEAD 无变化时不产生空提交，提示「没有需要提交的更改」（有未保存修改时提示「已保存 · 没有需要提交的更改」）。
+- **忽略规则**：只拒绝被 `.gitignore` 忽略的**未跟踪**文件（`GIT_IGNORED`，不会用 `-f` 把它们强行加入）。文件一旦已受版本控制，即使路径命中忽略规则也照常提交更新（例：`$DSH_HOME/AGENTS.md` 位于被忽略的 `data/` 目录内但早已被跟踪）。
+- **其它拒绝的情况**：存在未解决的合并冲突（`GIT_UNMERGED`）、找不到 git 可执行文件（`GIT_UNAVAILABLE`）。保存成功但提交失败时文件不会回滚，提示「已保存，但提交失败：…」，可再次点击重试提交。
+- **版本冲突**：保存阶段的 `CONFLICT` 处理与「保存」相同（见下方安全边界），冲突时不进入提交。
+- **git 可执行文件**：依次取插件配置 `gitPath`、环境变量 `DSH_GIT_PATH`、Windows 标准安装位置（`C:\Program Files\Git\cmd\git.exe`、`C:\Program Files (x86)\Git\cmd\git.exe`、`%LOCALAPPDATA%\Programs\Git\cmd\git.exe`）、`PATH` 中的 `git`。Git 安装在别处时，在 DSH profile 的插件配置里设置 `gitPath`（或设置环境变量 `DSH_GIT_PATH`）。
+
 ### 安全边界
 
 - **写路径白名单**：服务端只接受两个全局根，以及已注册工作区的项目链目录中的
-  候选文件名；其他路径一律 `403`（`NAME_NOT_ALLOWED` / `DIR_NOT_ALLOWED`）。
+  候选文件名；其他路径一律 `403`（`NAME_NOT_ALLOWED` / `DIR_NOT_ALLOWED`）；`commit` 同样先过白名单。
 - **版本校验**：打开时记录内容的 sha256；保存时比对磁盘。文件被别处改过 →
   `409 CONFLICT`，界面给出「重新载入 / 仍然覆盖」，绝不静默覆盖。
 - **原子写**：同目录临时文件 `rename` 覆盖，失败才退回直写。
-- **不碰 git、不改 profile**：只读写指令文件本身。
+- **Git 只在「保存并提交」时触碰**：「保存」「备份并停用」都不调用 git；提交仅限该文件，不改 profile。
 
 ## 安装
 
-要求：DSH 0.3.0 或更新（Web profile）。。
+要求：DSH 0.3.0 或更新（Web profile）；「保存并提交」需要本机已安装 Git（见上方「保存并提交（Git）」）。
 
 **在 DSH Web 里装**：**Plugins** → 安装插件，填入 `github:JSH-BITSAE/dsh-agents-instructions`，安装后启用本 bundle，再刷新页面（Ctrl+Shift+R）。
 
@@ -112,10 +126,15 @@ dsh plugin --profile web add "link:<本仓库路径>"
 | 方法 | 路径 | 用途 |
 |---|---|---|
 | GET | `/api/agents-instructions/inventory?workspace=<id\|path>` | 指令链、文件大小、预算、工作区列表、当前会话 cwd 提示 |
-| POST | `/api/agents-instructions/file` | `{ op: 'read' \| 'save' \| 'archive', path, content?, baseHash? }` |
+| POST | `/api/agents-instructions/file` | `{ op: 'read' \| 'save' \| 'archive' \| 'commit', path, content?, baseHash? }` |
 
 响应统一带 `cache-control: no-store`。默认工作区由「正在运行的根智能体 cwd → 最新会话 cwd
 → 注册表第一个工作区」依次决定。
+
+`op: 'commit'` 成功返回 `{ ok, path, committed, reason, hash?, message?, repoRoot, relativePath }`：
+`committed: true` 时 `reason` 为 `committed`、`hash` 为短哈希、`message` 为提交信息；
+无改动时 `committed: false`、`reason: 'clean'`。失败时返回对应错误码：
+`NOT_FOUND` 404、`NOT_A_GIT_REPO` / `GIT_IGNORED` / `GIT_UNMERGED` 409、`GIT_UNAVAILABLE` 503、`GIT_FAILED` 500。
 
 ## 已知限制
 
@@ -134,12 +153,13 @@ dsh plugin --profile web add "link:<本仓库路径>"
 agents-instructions-plugin/
   package.json          # dsh.bundle.patch + dsh.client（platform web, immediately）
   cordis.patch.yml      # bundle patch：插入 host 行 agents-instructions
-  index.js              # Host 半：链发现、预算读取、read/save/archive 路由
+  index.js              # Host 半：链发现、预算读取、read/save/archive/commit 路由
   client.js             # Client 半：侧栏入口 + 全页面板（slots: sidebar.panellist / main）
   icon.svg              # 插件图标（16 viewBox 线稿，源于官方 context-injection 字形）
   locale/zh.json|en.json# 插件元信息（标题、说明）
   tests/host.test.mjs   # node --test：链顺序、读写、冲突、白名单、预算回退
   tests/client.test.mjs # renderToStaticMarkup：列表/编辑器/冲突/预览/样式与词典自检
+  docs/save-and-commit-handover.md  # 「保存并提交」功能交接文档（含移植到同类插件的步骤）
 ```
 
 ## 自检

@@ -3,7 +3,7 @@
  *
  * Owns two same-origin routes for the browser half:
  *   GET  /api/agents-instructions/inventory?workspace=<id|path>
- *   POST /api/agents-instructions/file          { op: 'read' | 'save' | 'archive', ... }
+ *   POST /api/agents-instructions/file          { op: 'read' | 'save' | 'archive' | 'commit', ... }
  *
  * Discovery mirrors `@deepseek-ai/dsh-agent-instructions`, the official loader
  * that renders these files into the model context:
@@ -19,13 +19,18 @@
  * two user-global roots and the project chains of registered workspaces. Nothing
  * is ever deleted — "disable" renames the file beside itself.
  *
+ * The explicit `commit` operation commits the saved instruction file to the Git
+ * repository that contains it: only that path is staged and committed, nothing
+ * is pushed, and a repository is never initialized on the user's behalf.
+ *
  * @module @JSH-BITSAE/dsh-agents-instructions
  */
 
+import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 
 /** Host routes plus the connection service that carries them. */
 export const inject = ['connection']
@@ -541,13 +546,186 @@ function timestamp() {
   return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
 }
 
+/* ------------------------------------------------------------------------- */
+/* git commit of one instruction file                                        */
+/* ------------------------------------------------------------------------- */
+
+/** Upper bound for one git invocation; pre-commit hooks can take a while. */
+const GIT_TIMEOUT_MS = 60000
+
+/**
+ * Pick the git executable: explicit `config.gitPath`, then `$DSH_GIT_PATH`,
+ * then the standard Git for Windows install locations, then `git` from PATH.
+ * @param rawConfig - loader row config, optionally carrying `gitPath`.
+ * @returns the executable name or absolute path passed to `execFile`.
+ */
+function resolveGitBinary(rawConfig) {
+  const configured = typeof rawConfig?.gitPath === 'string' ? rawConfig.gitPath.trim() : ''
+  if (configured !== '') return configured
+  const fromEnv = typeof process.env.DSH_GIT_PATH === 'string' ? process.env.DSH_GIT_PATH.trim() : ''
+  if (fromEnv !== '') return fromEnv
+  if (process.platform === 'win32') {
+    const candidates = ['C:\\Program Files\\Git\\cmd\\git.exe', 'C:\\Program Files (x86)\\Git\\cmd\\git.exe']
+    const localAppData = process.env.LOCALAPPDATA
+    if (typeof localAppData === 'string' && localAppData.trim() !== '') {
+      candidates.push(join(localAppData, 'Programs', 'Git', 'cmd', 'git.exe'))
+    }
+    for (const candidate of candidates) {
+      if (existsSync(candidate)) return candidate
+    }
+  }
+  return 'git'
+}
+
+/** Environment for git: never prompt, no optional locks, no inherited repository overrides. */
+function gitEnvironment() {
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' }
+  for (const key of [
+    'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR',
+    'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_PREFIX',
+  ]) delete env[key]
+  return env
+}
+
+/**
+ * Run one git command without a shell and resolve with its exit information.
+ * @param binary - git executable.
+ * @param args - argument vector (never shell-interpolated).
+ * @param cwd - working directory.
+ * @returns exit code, stdout/stderr, and the spawn error when git could not start.
+ */
+function runGit(binary, args, cwd) {
+  return new Promise((done) => {
+    execFile(binary, args, {
+      cwd,
+      env: gitEnvironment(),
+      windowsHide: true,
+      timeout: GIT_TIMEOUT_MS,
+      maxBuffer: 4 * 1024 * 1024,
+      encoding: 'utf8',
+    }, (error, stdout, stderr) => {
+      if (error === null || error === undefined) {
+        done({ ok: true, code: 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), spawnError: null })
+        return
+      }
+      const code = typeof error.code === 'number' ? error.code : -1
+      done({
+        ok: false,
+        code,
+        stdout: String(stdout ?? ''),
+        stderr: String(stderr ?? ''),
+        spawnError: code === -1 ? error : null,
+      })
+    })
+  })
+}
+
+/** One human-readable line from a git result, for an error message. */
+function gitDetail(result) {
+  const text = (result.stderr || result.stdout || (result.spawnError && result.spawnError.message) || '').trim()
+  const lines = text.split(/\r?\n/).map(line => line.trim()).filter(line => line !== '')
+  const meaningful = lines.find(line => !/^hint:/i.test(line)) ?? lines[0] ?? ''
+  return meaningful.replace(/^fatal:\s*/i, '').slice(0, 300)
+}
+
+/** Whether git refused a path because an ignore rule matches it. */
+function isIgnoredPathError(result) {
+  return /ignored by one of your \.gitignore files/i.test(`${result.stderr}\n${result.stdout}`)
+}
+
+/**
+ * Commit one instruction file to the Git repository that contains it.
+ *
+ * Only this path is staged and committed (`git add -- <path>` followed by a
+ * path-limited commit), so other staged or unstaged work in the repository is
+ * left exactly as it was. The repository is discovered from the file's own
+ * directory; a file outside any repository, an ignored untracked file, or a
+ * conflicted path is reported as an error instead of being forced. A file that
+ * is already in the index stays committable even when an ignore rule matches
+ * its path: ignore rules only govern untracked files, and `git add` needs `-f`
+ * for such paths, while `check-ignore` does not report them at all. Nothing is
+ * pushed and no repository is initialized.
+ *
+ * @param rawConfig - loader row config (optional `gitPath`).
+ * @param file - absolute, whitelisted instruction file path.
+ * @returns `{ committed, reason, hash?, message?, repoRoot, relativePath }`.
+ * @throws ApiError 404 when the file is gone, 409 for NOT_A_GIT_REPO / GIT_IGNORED / GIT_UNMERGED,
+ *   503 when git cannot start, 500 when a git command fails.
+ */
+async function commitInstructionFile(rawConfig, file) {
+  if (!probeFile(file).exists) throw new ApiError(404, 'NOT_FOUND', 'file does not exist')
+  const git = resolveGitBinary(rawConfig)
+  const dir = dirname(file)
+
+  const top = await runGit(git, ['-C', dir, 'rev-parse', '--show-toplevel'], dir)
+  if (!top.ok) {
+    if (top.spawnError) throw new ApiError(503, 'GIT_UNAVAILABLE', `git executable could not be started: ${gitDetail(top)}`)
+    throw new ApiError(409, 'NOT_A_GIT_REPO', 'the file is not inside a Git repository')
+  }
+  const topLine = top.stdout.trim().split(/\r?\n/)[0]
+  const repoRoot = topLine === '' ? '' : resolve(topLine)
+  const rel = repoRoot === '' ? '' : relative(repoRoot, file).split('\\').join('/')
+  if (repoRoot === '' || rel === '' || rel === '..' || rel.startsWith('../') || !samePath(resolve(repoRoot, rel), file)) {
+    throw new ApiError(409, 'NOT_A_GIT_REPO', 'the file is not inside a Git repository')
+  }
+  const inRepo = (args) => runGit(git, ['-C', repoRoot, ...args], dir)
+
+  // Decide by the index, not by `check-ignore`: that command never reports a
+  // tracked path, yet `git add` still refuses an ignored path unless forced.
+  const trackedResult = await inRepo(['ls-files', '--error-unmatch', '--', rel])
+  const tracked = trackedResult.ok
+  if (!tracked) {
+    const ignored = await inRepo(['check-ignore', '--quiet', '--', rel])
+    if (ignored.ok) throw new ApiError(409, 'GIT_IGNORED', 'the file is ignored by .gitignore')
+    if (ignored.code !== 1) throw new ApiError(500, 'GIT_FAILED', gitDetail(ignored) || 'git check-ignore failed')
+  }
+
+  const status = await inRepo(['-c', 'core.quotepath=false', 'status', '--porcelain=v1', '--untracked-files=all', '--', rel])
+  if (!status.ok) throw new ApiError(500, 'GIT_FAILED', gitDetail(status) || 'git status failed')
+  const changes = status.stdout.split(/\r?\n/).filter(line => line !== '')
+  if (changes.length === 0) return { committed: false, reason: 'clean', repoRoot, relativePath: rel }
+  if (changes.some(line => /^(DD|AU|UD|UA|DU|AA|UU) /.test(line))) {
+    throw new ApiError(409, 'GIT_UNMERGED', 'the file has unresolved merge conflicts')
+  }
+
+  // `-f` only overrides the ignore refusal for an already tracked path; it can
+  // never introduce an untracked ignored file, which was rejected above.
+  const added = await inRepo(tracked ? ['add', '-f', '--', rel] : ['add', '--', rel])
+  if (!added.ok) {
+    if (isIgnoredPathError(added)) throw new ApiError(409, 'GIT_IGNORED', 'the file is ignored by .gitignore')
+    throw new ApiError(500, 'GIT_FAILED', gitDetail(added) || 'git add failed')
+  }
+
+  const message = `docs: ${tracked ? '更新' : '新增'} ${rel}`
+  const committed = await inRepo(['commit', '-m', message, '--', rel])
+  if (!committed.ok) {
+    const detail = gitDetail(committed)
+    if (/nothing (added )?to commit|no changes added to commit/i.test(`${detail} ${committed.stdout}`)) {
+      return { committed: false, reason: 'clean', repoRoot, relativePath: rel }
+    }
+    if (isIgnoredPathError(committed)) throw new ApiError(409, 'GIT_IGNORED', 'the file is ignored by .gitignore')
+    if (committed.spawnError) throw new ApiError(503, 'GIT_UNAVAILABLE', `git executable could not be started: ${detail}`)
+    throw new ApiError(500, 'GIT_FAILED', detail || 'git commit failed')
+  }
+  const head = await inRepo(['rev-parse', '--short', 'HEAD'])
+  return {
+    committed: true,
+    reason: 'committed',
+    hash: head.ok ? head.stdout.trim() : '',
+    message,
+    repoRoot,
+    relativePath: rel,
+  }
+}
+
 /**
  * Handle one file operation.
  * @param ctx - plugin context.
  * @param request - authenticated same-origin request.
+ * @param rawConfig - loader row config (optional `gitPath` for the commit operation).
  * @returns the JSON response.
  */
-async function handleFile(ctx, request) {
+async function handleFile(ctx, request, rawConfig) {
   const body = await readBody(request)
   const limits = readLimits(ctx)
   const op = typeof body.op === 'string' ? body.op : ''
@@ -637,6 +815,11 @@ async function handleFile(ctx, request) {
     return json({ ok: true, path: file, archivedTo: target })
   }
 
+  if (op === 'commit') {
+    const result = await commitInstructionFile(rawConfig, file)
+    return json({ ok: true, path: file, ...result })
+  }
+
   throw new ApiError(400, 'UNKNOWN_OP', `unknown op: ${op === '' ? '(empty)' : op}`)
 }
 
@@ -644,10 +827,9 @@ async function handleFile(ctx, request) {
  * Mount the routes and warn (instead of throwing) when the connection service is
  * unavailable, so a profile never fails to load because of this plugin.
  * @param ctx - plugin context.
- * @param rawConfig - loader row config (only `rev` and optional display overrides).
+ * @param rawConfig - loader row config (`rev` for hot reload, optional `gitPath`).
  */
 export function apply(ctx, rawConfig) {
-  void rawConfig
   const fetchRegistry = ctx.connection?.fetch
   if (fetchRegistry === null || typeof fetchRegistry !== 'object' || typeof fetchRegistry.register !== 'function') {
     try {
@@ -683,7 +865,7 @@ export function apply(ctx, rawConfig) {
       requestBody: 'buffered',
       fetch: async (request) => {
         try {
-          return await handleFile(ctx, request)
+          return await handleFile(ctx, request, rawConfig)
         } catch (error) {
           return fail(error)
         }
@@ -706,5 +888,8 @@ export const __test = {
   allowedLocations,
   requireInstructionPath,
   readBody,
+  commitInstructionFile,
+  resolveGitBinary,
+  gitDetail,
   ApiError,
 }

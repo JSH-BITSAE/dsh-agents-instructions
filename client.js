@@ -37,6 +37,8 @@ window.__ModuleLoader__.load({
       'action.create': '创建',
       'action.save': '保存',
       'action.saving': '保存中…',
+      'action.saveCommit': '保存并提交',
+      'action.savingCommit': '保存并提交中…',
       'action.edit': '编辑',
       'action.preview': '预览',
       'action.back': '全部指令',
@@ -70,10 +72,19 @@ window.__ModuleLoader__.load({
       'error.load': '读取指令链失败：{error}',
       'error.read': '读取文件失败：{error}',
       'error.save': '保存失败：{error}',
+      'error.commit': '提交失败：{error}',
+      'error.commitAfterSave': '已保存，但提交失败：{error}',
+      'error.commitNotRepo': '该文件不在 Git 仓库中',
+      'error.commitIgnored': '该文件被 .gitignore 忽略',
+      'error.commitNoGit': '未找到可用的 git',
       'error.archive': '操作失败：{error}',
       'error.tooLarge': '文件 {size}，超过单文件读取上限 {max}；DSH 会直接忽略它。',
       'notice.saved': '已保存 · 下一轮会话生效',
       'notice.created': '已创建 · 下一轮会话生效',
+      'notice.savedCommitted': '已保存并提交 {hash}',
+      'notice.committed': '已提交 {hash}',
+      'notice.savedNothingToCommit': '已保存 · 没有需要提交的更改',
+      'notice.nothingToCommit': '没有需要提交的更改',
       'notice.archived': '已停用，原文件备份为 {name}',
       'notice.refreshed': '已刷新',
       'editor.unsaved': '未保存',
@@ -106,6 +117,8 @@ window.__ModuleLoader__.load({
       'action.create': 'Create',
       'action.save': 'Save',
       'action.saving': 'Saving…',
+      'action.saveCommit': 'Save & commit',
+      'action.savingCommit': 'Saving & committing…',
       'action.edit': 'Edit',
       'action.preview': 'Preview',
       'action.back': 'All instructions',
@@ -139,10 +152,19 @@ window.__ModuleLoader__.load({
       'error.load': 'Could not read the instruction chain: {error}',
       'error.read': 'Could not read the file: {error}',
       'error.save': 'Save failed: {error}',
+      'error.commit': 'Commit failed: {error}',
+      'error.commitAfterSave': 'Saved, but the commit failed: {error}',
+      'error.commitNotRepo': 'this file is not inside a Git repository',
+      'error.commitIgnored': 'this file is ignored by .gitignore',
+      'error.commitNoGit': 'no usable git executable was found',
       'error.archive': 'Action failed: {error}',
       'error.tooLarge': 'File is {size}, over the {max} per-file read cap, so DSH ignores it.',
       'notice.saved': 'Saved · applied on the next turn',
       'notice.created': 'Created · applied on the next turn',
+      'notice.savedCommitted': 'Saved and committed {hash}',
+      'notice.committed': 'Committed {hash}',
+      'notice.savedNothingToCommit': 'Saved · nothing to commit',
+      'notice.nothingToCommit': 'Nothing to commit',
       'notice.archived': 'Disabled; the original is backed up as {name}',
       'notice.refreshed': 'Refreshed',
       'editor.unsaved': 'unsaved',
@@ -684,7 +706,7 @@ window.__ModuleLoader__.load({
     /* --------------------------------------------------------------------- */
 
     function EditorView(props) {
-      const { editor, t, onChange, onSave, onBack, onArchive, onReload, onOverwrite, onMode, busy, limits } = props
+      const { editor, t, onChange, onSave, onSaveCommit, onBack, onArchive, onReload, onOverwrite, onMode, busy, busyKind, limits } = props
       const content = editor.content
       const dirty = editor.isNew === true ? content !== '' : content !== editor.original
       const stats = useMemo(() => ({
@@ -712,7 +734,8 @@ window.__ModuleLoader__.load({
           ),
           h('div', { className: 'ai-editor-actions' },
             editor.exists ? h('button', { type: 'button', className: 'ai-btn ai-btn-quiet', onClick: onArchive, disabled: disabled }, t('action.archive')) : null,
-            h('button', { type: 'button', className: 'ai-btn ai-btn-primary', onClick: onSave, disabled: disabled || dirty === false }, busy === true ? t('action.saving') : t('action.save')),
+            h('button', { type: 'button', className: 'ai-btn', 'data-dsi-action': 'save', onClick: onSave, disabled: disabled || dirty === false }, busy === true && busyKind === 'save' ? t('action.saving') : t('action.save')),
+            h('button', { type: 'button', className: 'ai-btn ai-btn-primary', 'data-dsi-action': 'save-commit', onClick: onSaveCommit, disabled: disabled || (dirty === false && editor.exists !== true) }, busy === true && busyKind === 'commit' ? t('action.savingCommit') : t('action.saveCommit')),
           ),
         ),
         h('div', { className: 'ai-editor-meta' },
@@ -784,6 +807,7 @@ window.__ModuleLoader__.load({
       const [editor, setEditor] = useState(null)
       const [notice, setNotice] = useState(null)
       const [busy, setBusy] = useState(false)
+      const [busyKind, setBusyKind] = useState(null)
       const [dialog, setDialog] = useState(null)
       const requestRef = useRef(0)
       const noticeTimer = useRef(null)
@@ -891,6 +915,7 @@ window.__ModuleLoader__.load({
         const current = editor
         if (current === null || current.phase !== 'ready' || busy === true) return
         setBusy(true)
+        setBusyKind('save')
         try {
           const data = await fileOperation('save', {
             path: current.entry.abs,
@@ -916,8 +941,76 @@ window.__ModuleLoader__.load({
           }
         } finally {
           setBusy(false)
+          setBusyKind(null)
         }
       }, [busy, editor, refresh, selectedId, showNotice, t])
+
+      /** Turn a commit failure into the text shown in the notice. */
+      const commitErrorText = useCallback((error) => {
+        if (error instanceof ClientApiError) {
+          if (error.code === 'NOT_A_GIT_REPO') return t('error.commitNotRepo')
+          if (error.code === 'GIT_IGNORED') return t('error.commitIgnored')
+          if (error.code === 'GIT_UNAVAILABLE') return t('error.commitNoGit')
+        }
+        return messageOf(error)
+      }, [t])
+
+      /**
+       * Save the edited file when it has unsaved changes, then commit that path
+       * to its Git repository. A failed commit never rolls back the save.
+       */
+      const saveCommit = useCallback(async () => {
+        const current = editor
+        if (current === null || current.phase !== 'ready' || busy === true) return
+        const dirtyNow = current.isNew === true ? current.content !== '' : current.content !== current.original
+        if (dirtyNow === false && current.exists !== true) return
+        setBusy(true)
+        setBusyKind('commit')
+        let saved = null
+        try {
+          if (dirtyNow) {
+            saved = await fileOperation('save', {
+              path: current.entry.abs,
+              content: current.content,
+              baseHash: current.baseHash,
+            })
+            setEditor((state) => (state === null ? state : {
+              ...state,
+              original: current.content,
+              baseHash: saved.hash,
+              exists: true,
+              isNew: false,
+              conflict: false,
+              tooLarge: false,
+            }))
+          }
+        } catch (error) {
+          setBusy(false)
+          setBusyKind(null)
+          if (error instanceof ClientApiError && error.code === 'CONFLICT') {
+            setEditor((state) => (state === null ? state : { ...state, conflict: true }))
+          } else {
+            showNotice('error', t('error.save', { error: messageOf(error) }))
+          }
+          return
+        }
+        try {
+          const result = await fileOperation('commit', { path: current.entry.abs })
+          if (result.committed === true) {
+            showNotice('ok', saved !== null ? t('notice.savedCommitted', { hash: result.hash }) : t('notice.committed', { hash: result.hash }))
+          } else {
+            showNotice('ok', saved !== null ? t('notice.savedNothingToCommit') : t('notice.nothingToCommit'))
+          }
+        } catch (error) {
+          showNotice('error', saved !== null
+            ? t('error.commitAfterSave', { error: commitErrorText(error) })
+            : t('error.commit', { error: commitErrorText(error) }))
+        } finally {
+          setBusy(false)
+          setBusyKind(null)
+          if (saved !== null) void refresh(selectedId, { quiet: true })
+        }
+      }, [busy, commitErrorText, editor, refresh, selectedId, showNotice, t])
 
       const overwrite = useCallback(async () => {
         const current = editor
@@ -1017,8 +1110,10 @@ window.__ModuleLoader__.load({
             t,
             limits: inventory?.limits,
             busy,
+            busyKind,
             onChange: (value) => setEditor((state) => (state === null ? state : { ...state, content: value })),
             onSave: () => void save(),
+            onSaveCommit: () => void saveCommit(),
             onBack: back,
             onArchive: archive,
             onReload: () => void reload(),
